@@ -48,6 +48,8 @@ else ifeq ($(i3d_FLOW_TYPE),Periodic-hill)
 DEFS2 = -DIBM -DSTRETCHING -DPOST
 else ifeq ($(i3d_FLOW_TYPE),Plumes)
 DEFS2 = -DIBM -DPOST
+else ifeq ($(i3d_FLOW_TYPE),Canal)
+DEFS2 = -DDOUBLE_PREC
 else ifeq ($(i3d_FLOW_TYPE),TGV)
 DEFS2 = -DPOST
 endif

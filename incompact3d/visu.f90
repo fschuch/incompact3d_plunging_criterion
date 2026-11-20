@@ -478,9 +478,9 @@ end subroutine mean_plane_x
 !!######################################################################################
 subroutine mean_plane_y (fi2,nx,ny,nz,fm2)
 
+  use param, only : dy, half, mytype, ncly, yly, zero
 #ifdef IBM
   use decomp_2d, only: ystart
-  use param, only : dy, half, mytype, ncly, yly, zero
   use flow_type, only : ramp
 #endif
 
