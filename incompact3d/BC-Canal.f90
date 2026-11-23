@@ -11,6 +11,13 @@
 !                   rest), constant flow rate, recycled at 2/3 of it.
 !                   iin=1 starts it from profile + white noise,
 !                   iin=2 reads ux,uy,uz from <datapath>/init/.
+! inflow_type = 2 : synthetic turbulence at x=0, digital filter of Klein
+!                   et al. (2003) with the exponential time correlation of
+!                   Xie & Castro (2008) and the Lund et al. (1998) scaling.
+!                   Target U, R11, R22, R33, R12 profiles for 0 <= y <= h_in
+!                   are read from ./inflow_stats.txt (one line per y node:
+!                   y U uu vv ww uv), e.g. from the periodic precursor.
+!                   Integral scales df_lx (time, via U_b=1), df_ly, df_lz.
 ! Periodic x (nclx1=nclxn=0) : precursor duct, flow-rate forcing only.
 !
 ! Settling velocity is assumed zero; scalar is no-flux at y=0 and y=Ly.
@@ -48,6 +55,14 @@ module flow_type
   !Canal
   integer :: inflow_type, istat0, nacc, iplanes
   real(mytype) :: h_in, noise_in, delta_in
+  !Digital-filter inflow (inflow_type = 2)
+  real(mytype) :: df_lx, df_ly, df_lz
+  integer :: df_ny, df_nfy, df_nfz
+  integer(8) :: df_seed = 88172645463325252_8
+  logical :: df_ready = .false.
+  real(mytype),dimension(:,:),allocatable :: df_prof    !(df_ny, 5): U a11 a21 a22 a33
+  real(mytype),dimension(:,:,:),allocatable :: df_psi   !(3, df_ny, nz)
+  real(mytype),dimension(:),allocatable :: df_by, df_bz
   real(mytype),dimension(:,:,:),allocatable :: s_u, s_v, s_w, s_c, s_uu, s_vv, &
                                                s_ww, s_uv, s_cc, s_vc, s_uc
   !
@@ -124,6 +139,9 @@ subroutine ft_parameter(arg)
     noise_in = 0.05_mytype
     delta_in = 0.05_mytype
     istat0 = 100000000
+    df_lx = 0.5_mytype
+    df_ly = 0.1_mytype
+    df_lz = 0.2_mytype
     iplanes = 100000000
     !velocity
     nclx1 = 2 ; nclxn = 2
@@ -177,6 +195,12 @@ subroutine ft_parameter(arg)
          if (arg.eq.1) read(buffer, *, iostat=ios) istat0
       case ('iplanes')
          if (arg.eq.1) read(buffer, *, iostat=ios) iplanes
+      case ('df_lx')
+         if (arg.eq.1) read(buffer, *, iostat=ios) df_lx
+      case ('df_ly')
+         if (arg.eq.1) read(buffer, *, iostat=ios) df_ly
+      case ('df_lz')
+         if (arg.eq.1) read(buffer, *, iostat=ios) df_lz
 #include "parameters_input.f90"
       end select
     endif
@@ -291,6 +315,9 @@ subroutine ft_parameter(arg)
         print *,'Mode               : periodic precursor duct'
       elseif (inflow_type.eq.0) then
         print *,'Mode               : prescribed inflow profile + noise'
+      elseif (inflow_type.eq.2) then
+        print *,'Mode               : synthetic inflow (digital filter)'
+        write(*,"(' df_lx, ly, lz      : ',3F10.4)") df_lx, df_ly, df_lz
       else
         print *,'Mode               : recycling channel (pre-circulation)'
       endif
@@ -489,6 +516,10 @@ subroutine boundary_conditions (ux,uy,uz,phi1,ep1)
     bxx1(:,:)=ux(1,:,:)
     bxy1(:,:)=uy(1,:,:)
     bxz1(:,:)=uz(1,:,:)
+  elseif (inflow_type .eq. 2) then
+    call digital_filter_inflow()
+    call flow_rate(bxx1, trap, area_yzn)
+    bxx1 = bxx1 * h_in * zlz / trap
   else
     !Prescribed profile + white noise
     call random_number(r1)
@@ -607,6 +638,127 @@ subroutine boundary_conditions (ux,uy,uz,phi1,ep1)
   return
 end subroutine boundary_conditions
 !********************************************************************
+!********************************************************************
+! Gaussian random numbers from a xorshift64 + Box-Muller generator.
+! Every rank draws the same sequence (same seed, same call count), so
+! the full inlet plane is generated redundantly and no MPI is needed.
+!********************************************************************
+subroutine df_gauss(n, g)
+  use decomp_2d, only : mytype
+  use flow_type, only : df_seed
+  implicit none
+  integer, intent(in) :: n
+  real(mytype), intent(out) :: g(n)
+  integer :: i
+  real(8) :: u1, u2
+  do i = 1, n, 2
+    u1 = df_uniform()
+    u2 = df_uniform()
+    g(i) = real(sqrt(-2.0d0*log(u1))*cos(6.283185307179586d0*u2), mytype)
+    if (i+1 .le. n) g(i+1) = real(sqrt(-2.0d0*log(u1))*sin(6.283185307179586d0*u2), mytype)
+  enddo
+contains
+  real(8) function df_uniform()
+    df_seed = ieor(df_seed, ishft(df_seed, 13))
+    df_seed = ieor(df_seed, ishft(df_seed, -7))
+    df_seed = ieor(df_seed, ishft(df_seed, 17))
+    ! 53 high bits -> (0, 1]
+    df_uniform = (real(ishft(df_seed, -11), 8) + 1.0d0) * 2.0d0**(-53)
+  end function df_uniform
+end subroutine df_gauss
+
+!********************************************************************
+! Digital-filter synthetic inflow: fills bxx1, bxy1, bxz1.
+!********************************************************************
+subroutine digital_filter_inflow()
+  USE param
+  USE variables
+  USE decomp_2d
+  USE flow_type
+  implicit none
+  real(mytype), allocatable, save :: rnd(:,:,:), tmp(:,:,:)
+  real(mytype) :: c1, c2, a, yv, s
+  real(mytype) :: row(6)
+  integer :: j, k, jj, kk, kw, m, jg, kg, ios
+
+  if (.not. df_ready) then
+    df_ny = nint(h_in/dy) + 1
+    allocate(df_prof(df_ny, 5))
+    open(21, file='inflow_stats.txt', status='old', action='read')
+    do j = 1, df_ny
+      read(21, *) row        ! y U uu vv ww uv
+      df_prof(j,1) = row(2)
+      a = sqrt(max(row(3), zero))
+      df_prof(j,2) = a
+      if (a .gt. 1.0e-10_mytype) then
+        df_prof(j,3) = row(6) / a
+      else
+        df_prof(j,3) = zero
+      endif
+      df_prof(j,4) = sqrt(max(row(4) - df_prof(j,3)**2, zero))
+      df_prof(j,5) = sqrt(max(row(5), zero))
+    enddo
+    close(21)
+    df_nfy = max(1, nint(df_ly/dy))
+    df_nfz = max(1, nint(df_lz/dz))
+    allocate(df_by(-2*df_nfy:2*df_nfy), df_bz(-2*df_nfz:2*df_nfz))
+    do m = -2*df_nfy, 2*df_nfy
+      df_by(m) = exp(-pi*real(m,mytype)**2/(two*real(df_nfy,mytype)**2))
+    enddo
+    df_by = df_by / sqrt(sum(df_by**2))
+    do m = -2*df_nfz, 2*df_nfz
+      df_bz(m) = exp(-pi*real(m,mytype)**2/(two*real(df_nfz,mytype)**2))
+    enddo
+    df_bz = df_bz / sqrt(sum(df_bz**2))
+    allocate(df_psi(3, df_ny, nz))
+    allocate(rnd(3, 1-2*df_nfy:df_ny+2*df_nfy, nz))
+    allocate(tmp(3, df_ny, nz))
+    df_psi = zero
+    df_ready = .true.
+    if (nrank.eq.0) write(*,*) 'Digital filter: ny_in, nfy, nfz =', df_ny, df_nfy, df_nfz
+  endif
+
+  !new spatially filtered random field (filter in y, then periodic in z)
+  call df_gauss(size(rnd), rnd)
+  tmp = zero
+  do k = 1, nz
+    do j = 1, df_ny
+      do m = -2*df_nfy, 2*df_nfy
+        tmp(:,j,k) = tmp(:,j,k) + df_by(m) * rnd(:,j+m,k)
+      enddo
+    enddo
+  enddo
+  rnd(:,1:df_ny,:) = zero
+  do k = 1, nz
+    do m = -2*df_nfz, 2*df_nfz
+      kk = modulo(k-1+m, nz) + 1
+      rnd(:,1:df_ny,k) = rnd(:,1:df_ny,k) + df_bz(m) * tmp(:,1:df_ny,kk)
+    enddo
+  enddo
+  !time correlation, Lagrangian time scale T = df_lx / U_b (U_b = 1)
+  if (itime .le. ifirst) then
+    df_psi = rnd(:,1:df_ny,:)
+  else
+    c1 = exp(-pi*dt/(two*df_lx))
+    c2 = sqrt(one - exp(-pi*dt/df_lx))
+    df_psi = df_psi*c1 + rnd(:,1:df_ny,:)*c2
+  endif
+
+  !Lund scaling onto the local part of the inlet plane
+  bxx1 = zero; bxy1 = zero; bxz1 = zero
+  do k = 1, xsize(3)
+    kg = k + xstart(3) - 1
+    do j = 1, xsize(2)
+      jg = j + xstart(2) - 1
+      if (jg .le. df_ny) then
+        bxx1(j,k) = df_prof(jg,1) + df_prof(jg,2)*df_psi(1,jg,kg)
+        bxy1(j,k) = df_prof(jg,3)*df_psi(1,jg,kg) + df_prof(jg,4)*df_psi(2,jg,kg)
+        bxz1(j,k) = df_prof(jg,5)*df_psi(3,jg,kg)
+      endif
+    enddo
+  enddo
+end subroutine digital_filter_inflow
+
 subroutine flow_rate(plane1, q1, area)
 
   USE decomp_2d
