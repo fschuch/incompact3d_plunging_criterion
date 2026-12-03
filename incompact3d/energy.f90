@@ -962,12 +962,12 @@ contains
 
        if (ri(is) .eq. 0.) cycle
 
-       if (uset(is).eq.0..and.nclySn.ne.1) then
+       if ((uset(is).eq.0..or.us_taper.gt.0.).and.nclySn.ne.1) then
           nclySn=1
           if (nrank.eq.0) write(*,*) 'nclySn 2 -> 1   is =', is
           call schemes(.False.)
        endif
-       if (uset(is).ne.0..and.nclySn.ne.2) then
+       if (uset(is).ne.0..and.us_taper.le.0..and.nclySn.ne.2) then
           nclySn=2
           if (nrank.eq.0) write(*,*) 'nclySn 1 -> 2   is =', is
           call schemes(.False.)

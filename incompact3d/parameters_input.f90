@@ -164,6 +164,8 @@
      if (arg.eq.1) read(buffer, *, iostat=ios) u2
   case ('uset')
      if (arg.eq.1) read(buffer, *, iostat=ios) uset
+  case ('us_taper')
+     if (arg.eq.1) read(buffer, *, iostat=ios) us_taper
   case ('wrotation')
      if (arg.eq.1) read(buffer, *, iostat=ios) wrotation
   case ('xlx')

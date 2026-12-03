@@ -31,6 +31,7 @@ module variables
   integer :: nstat=1,nvisu=1,nprobe=1,nlength=1
 
   real(mytype),allocatable,dimension(:) :: nsc,uset,cp,ri,group
+  real(mytype) :: us_taper = 0.  !lid layer where u_s tapers to 0 (0: off)
   real(mytype) :: fpi2
 
 #ifndef DOUBLE_PREC

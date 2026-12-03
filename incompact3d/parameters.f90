@@ -185,6 +185,7 @@ subroutine parameter()
            write (*,"(' Concentration      : ',F15.8)") cp(is)
            write (*,"(' Richardson number  : ',F15.8)") ri(is)
            write (*,"(' Settling velocity  : ',F15.8)") uset(is)
+           if (us_taper.gt.0.) write (*,"(' u_s lid taper      : ',F15.8)") us_taper
            write (*,"(' Schmidt number     : ',F15.8)") nsc(is)
         end do
      endif

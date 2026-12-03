@@ -310,6 +310,8 @@ subroutine scalar(ux1,uy1,uz1,phi1,phis1,phiss1,di1,ta1,tb1,tc1,td1,&
 
   implicit none
 
+  real(mytype) :: s_tp, f_tp, df_tp
+
   real(mytype),dimension(xsize(1),xsize(2),xsize(3)) :: ux1,uy1,uz1,di1,ta1,tb1,tc1,td1,epsi,nut1
   real(mytype),dimension(xsize(1),xsize(2),xsize(3),nphi) :: phi1,phis1,phiss1
   real(mytype),dimension(ysize(1),ysize(2),ysize(3)) :: uy2,uz2,di2,ta2,tb2,tc2,td2
@@ -331,12 +333,12 @@ subroutine scalar(ux1,uy1,uz1,phi1,phis1,phiss1,di1,ta1,tb1,tc1,td1,&
 
   do is = 1, nphi
 
-     if (uset(is).eq.0..and.nclySn.ne.1) then
+     if ((uset(is).eq.0..or.us_taper.gt.0.).and.nclySn.ne.1) then
         nclySn=1
         if (nrank.eq.0) write(*,*) 'nclySn 2 -> 1   is =', is
         call schemes(.False.)
      endif
-     if (uset(is).ne.0..and.nclySn.ne.2) then
+     if (uset(is).ne.0..and.us_taper.le.0..and.nclySn.ne.2) then
         nclySn=2
         if (nrank.eq.0) write(*,*) 'nclySn 1 -> 2   is =', is
         call schemes(.False.)
@@ -354,9 +356,28 @@ subroutine scalar(ux1,uy1,uz1,phi1,phis1,phiss1,di1,ta1,tb1,tc1,td1,&
 
      !Y PENCILS
      call deryS (tb2,phi2(:,:,:,is),di2,sy,ffypS,fsypS,fwypS,ppy,ysize(1),ysize(2),ysize(3),1)
-     do ijk = 1,nvect2
-       tb2(ijk,1,1) = tb2(ijk,1,1)*(uy2(ijk,1,1)-uset(is)*angley)
-     enddo
+     if (us_taper.le.0.) then
+        do ijk = 1,nvect2
+          tb2(ijk,1,1) = tb2(ijk,1,1)*(uy2(ijk,1,1)-uset(is)*angley)
+        enddo
+     else
+        !conservative d(v phi - u_s f(y) phi)/dy, f = f' = 0 at y = yly
+        do k = 1,ysize(3)
+           do j = 1,ysize(2)
+              s_tp = (yly - yp(j))/us_taper
+              if (s_tp.ge.1.) then
+                 f_tp = 1. ; df_tp = 0.
+              else
+                 f_tp = sin(half*pi*s_tp)**2
+                 df_tp = -half*pi*sin(pi*s_tp)/us_taper
+              endif
+              do i = 1,ysize(1)
+                 tb2(i,j,k) = tb2(i,j,k)*(uy2(i,j,k)-uset(is)*angley*f_tp) &
+                      - uset(is)*angley*df_tp*phi2(i,j,k,is)
+              enddo
+           enddo
+        enddo
+     endif
 
      if (istret.ne.0) then
         call deryyS (ta2,phi2(:,:,:,is),di2,sy,sfypS,ssypS,swypS,ysize(1),ysize(2),ysize(3),1)
